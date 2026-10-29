@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AgarGame.Client/AgarGame.Client.csproj" />
+    <Project Path="src/AgarGame.Contracts/AgarGame.Contracts.csproj" />
+    <Project Path="src/AgarGame.Server/AgarGame.Server.csproj" />
+    <Project Path="src/AgarGame.Utils/AgarGame.Utils.csproj" />
+  </Folder>
+</Solution>

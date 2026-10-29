@@ -1,0 +1,87 @@
+syntax = "proto3";
+
+option csharp_namespace = "AgarGame.Contracts";
+package agar.v1;
+
+service GameService {
+  rpc GetStatus (StatusRequest) returns (StatusReply);
+  rpc Join (JoinRequest) returns (JoinReply);
+  rpc Move (MoveRequest) returns (ActionReply);
+  rpc WatchWorld (WatchRequest) returns (stream WorldSnapshot);
+}
+
+service ClusterService {
+  rpc Election (ElectionRequest) returns (ElectionReply);
+  rpc DeclareLeader (LeaderAnnouncement) returns (Empty);
+  rpc Ping (Empty) returns (NodeStatus);
+}
+
+message Empty {}
+message StatusRequest {}
+
+message StatusReply {
+  int32 node_id = 1;
+  int32 leader_id = 2;
+  string leader_address = 3;
+  bool is_leader = 4;
+}
+
+message JoinRequest {
+  string player_name = 1;
+}
+
+message JoinReply {
+  bool accepted = 1;
+  string player_id = 2;
+  string message = 3;
+}
+
+message MoveRequest {
+  string player_id = 1;
+  float target_x = 2;
+  float target_y = 3;
+}
+
+message ActionReply {
+  bool accepted = 1;
+  string message = 2;
+}
+
+message WatchRequest {}
+
+message WorldSnapshot {
+  repeated Player players = 1;
+  repeated Pellet pellets = 2;
+}
+
+message Player {
+  string id = 1;
+  string name = 2;
+  float x = 3;
+  float y = 4;
+  float mass = 5;
+}
+
+message Pellet {
+  string id = 1;
+  float x = 2;
+  float y = 3;
+}
+
+message ElectionRequest {
+  int32 node_id = 1;
+}
+
+message ElectionReply {
+  bool alive = 1;
+}
+
+message LeaderAnnouncement {
+  int32 leader_id = 1;
+  string leader_address = 2;
+}
+
+message NodeStatus {
+  int32 node_id = 1;
+  int32 leader_id = 2;
+}
