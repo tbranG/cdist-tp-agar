@@ -40,3 +40,6 @@ outra célula.
 - `src\AgarGame.Server`: mundo autoritativo e eleição de líder Bully.
 - `src\AgarGame.Client`: cliente de console com streaming do estado do jogo.
 - `src\AgarGame.Utils`: métodos e classes para auxílio na construção da lógica.
+
+Para a arquitetura, os serviços gRPC, os fluxos de comunicação, as regras do
+jogo e as limitações conhecidas, consulte a [documentação técnica](docs/ARQUITETURA.md).
