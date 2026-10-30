@@ -7,6 +7,12 @@ public sealed record NodeConfiguration(
 {
     public string Address => AdvertiseAddress ?? $"http://localhost:{Port}";
 
+    /// <summary>
+    /// Processa os argumentos da linha de comando e retorna uma instância de NodeConfiguration.
+    /// </summary>
+    /// <param name="args">Argumentos recebindo na CLI.</param>
+    /// <returns>Configuração do nó.</returns>
+    /// <exception cref="ArgumentException">Lançada quando os argumentos são inválidos.</exception>
     public static NodeConfiguration Parse(string[] args)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

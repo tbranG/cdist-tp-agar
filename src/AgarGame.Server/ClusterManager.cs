@@ -41,6 +41,12 @@ public sealed class ClusterManager : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Esse método é executado em segundo plano e gerencia o processo de eleição do líder no cluster. 
+    /// Ele verifica periodicamente se o líder atual está ativo e, caso contrário, inicia uma nova eleição.
+    /// </summary>
+    /// <param name="stoppingToken">O token de cancelamento.</param>
+    /// <remarks>Esse método é herdado de BackgroundService, e é chamado automaticamente no momento da criação do serviço.</remarks>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
@@ -65,6 +71,11 @@ public sealed class ClusterManager : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Notifica o peer que será iniciado uma eleição. Prossegue apenas se o peer tiver um Id maior que o Id do nó atual.
+    /// </summary>
+    /// <param name="candidateId">O ID do candidato.</param>
+    /// <remarks>Este método é invocado por meio de RPC. Não chamar diretamente.</remarks>
     public void OnElectionRequest(int candidateId)
     {
         if (_configuration.NodeId > candidateId)
@@ -73,6 +84,13 @@ public sealed class ClusterManager : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Atualiza o líder conhecido do cluster manager. 
+    /// Se o líder anunciado tiver um ID menor que o líder atual, a atualização é ignorada.
+    /// </summary>
+    /// <param name="leaderId">Id do novo líder</param>
+    /// <param name="address">Endereço do novo líder</param>
+    /// <remarks>Este método é invocado tanto por meio de RPC, quanto localmente.</remarks>
     public void OnLeaderAnnouncement(int leaderId, string address)
     {
         lock (_stateLock)
@@ -89,6 +107,11 @@ public sealed class ClusterManager : BackgroundService
         _logger.LogInformation("Líder conhecido: nó {LeaderId} em {Address}", leaderId, address);
     }
 
+    /// <summary>
+    /// O nó inicia uma eleição para se tornar o líder do cluster. 
+    /// Ele envia solicitações de eleição para todos os peers com IDs maiores e aguarda suas respostas.
+    /// </summary>
+    /// <param name="cancellationToken">O token de cancelamento.</param>
     public async Task StartElectionAsync(CancellationToken cancellationToken)
     {
         await _electionLock.WaitAsync(cancellationToken);
@@ -105,10 +128,13 @@ public sealed class ClusterManager : BackgroundService
                 {
                     using var channel = GrpcChannel.ForAddress(peer.Address);
                     var client = new ClusterService.ClusterServiceClient(channel);
+                    
                     var reply = await client.ElectionAsync(
                         new ElectionRequest { NodeId = _configuration.NodeId },
                         deadline: DateTime.UtcNow.AddSeconds(2),
-                        cancellationToken: cancellationToken);
+                        cancellationToken: cancellationToken
+                    );
+
                     higherNodeResponded |= reply.Alive;
                 }
                 catch (RpcException exception) when (
@@ -120,8 +146,7 @@ public sealed class ClusterManager : BackgroundService
 
             if (higherNodeResponded)
             {
-                _logger.LogInformation("Nó {NodeId} aguardando anúncio de um nó superior",
-                    _configuration.NodeId);
+                _logger.LogInformation("Nó {NodeId} aguardando anúncio de um nó superior", _configuration.NodeId);
                 return;
             }
 
@@ -134,6 +159,10 @@ public sealed class ClusterManager : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Notifica os peers, informando que este nó se tornou o líder do cluster.
+    /// </summary>
+    /// <param name="cancellationToken">O token de cancelamento.</param>
     private async Task AnnounceLeaderAsync(CancellationToken cancellationToken)
     {
         foreach (var peer in _configuration.Peers)
@@ -149,7 +178,8 @@ public sealed class ClusterManager : BackgroundService
                         LeaderAddress = _configuration.Address
                     },
                     deadline: DateTime.UtcNow.AddSeconds(2),
-                    cancellationToken: cancellationToken);
+                    cancellationToken: cancellationToken
+                );
             }
             catch (RpcException exception) when (
                 exception.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded)
@@ -159,8 +189,15 @@ public sealed class ClusterManager : BackgroundService
         }
     }
 
-    private static async Task<bool> IsPeerAliveAsync(
-        PeerNode peer, CancellationToken cancellationToken)
+    /// <summary>
+    /// Realiza um Ping no nó especificado para verificar se ele está vivo. Retorna true se o nó respondeu, false caso contrário.
+    /// </summary>
+    /// <param name="peer">O nó a ser verificado.</param>
+    /// <param name="cancellationToken">O token de cancelamento.</param>
+    /// <returns>True se o nó estiver ativo.</returns>
+    /// <remarks>Se o servidor não resopnder em um tempo limite, uma exceção será lançada indicando indisponibilidade
+    /// ou tempo limite excedido.</remarks>
+    private static async Task<bool> IsPeerAliveAsync(PeerNode peer, CancellationToken cancellationToken)
     {
         try
         {
@@ -169,7 +206,9 @@ public sealed class ClusterManager : BackgroundService
             await client.PingAsync(
                 new Empty(),
                 deadline: DateTime.UtcNow.AddSeconds(2),
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken
+            );
+
             return true;
         }
         catch (RpcException exception) when (
