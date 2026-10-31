@@ -1,6 +1,6 @@
 # Agar Online
 
-Jogo multiplayer inspirado no Agar.io, implementada em C# e .NET 10.
+Jogo multiplayer inspirado no Agar.io, implementado em C# e .NET 10.
 O servidor é autoritativo: valida os movimentos, mantém o mundo e transmite
 atualizações aos clientes por gRPC.
 
@@ -10,20 +10,28 @@ atualizações aos clientes por gRPC.
 - Protocol Buffers para definir mensagens e serviços.
 - gRPC sobre HTTP/2 para chamadas cliente-servidor e comunicação entre nós.
 
-## Requisitos
+## Preparação
 
-- .NET 10 SDK. O cliente usa Windows Forms e deve ser executado no Windows.
+- Instale o **SDK .NET 10** (o runtime sozinho não permite compilar). Confira com
+  `dotnet --list-sdks`: deve aparecer uma versão `10.0.x`.
+- Execute o cliente no **Windows**, pois a janela usa Windows Forms. Não é
+  necessário instalar Unity.
+- Na primeira compilação, é preciso acesso ao NuGet para baixar as dependências
+  declaradas nos arquivos `.csproj`: gRPC e Protocol Buffers. O comando
+  `restore` faz isso automaticamente; não é preciso baixar cada biblioteca.
 
-Neste computador, o SDK 10 foi instalado na pasta `.dotnet` do projeto. O comando
-global `dotnet` encontra apenas o runtime antigo; use `& .\.dotnet\dotnet.exe`
-nos exemplos abaixo. Em outra máquina com o SDK 10 instalado globalmente, pode
-usar apenas `dotnet`.
+Neste computador, o SDK 10 também está na pasta local `.dotnet` do projeto,
+por isso os exemplos usam `& .\.dotnet\dotnet.exe`. Essa pasta está ignorada
+pelo Git e **não acompanha um clone do repositório**. Em outra máquina, instale
+o SDK 10 e substitua `& .\.dotnet\dotnet.exe` por `dotnet` nos comandos.
 
 ## Executar
 
-Feche processos antigos e compile uma vez na raiz da solução:
+Feche processos antigos. Na raiz da solução, restaure as dependências e compile
+uma vez:
 
 ```powershell
+& .\.dotnet\dotnet.exe restore AgarOnline.slnx --configfile NuGet.Config
 & .\.dotnet\dotnet.exe build AgarOnline.slnx --no-restore
 ```
 
@@ -37,6 +45,8 @@ que um terminal tente substituir o executável que já está em uso no outro:
 
 O algoritmo Bully elege o nó com maior ID que estiver acessível. Inicie os
 servidores antes dos clientes e aguarde alguns segundos para a eleição.
+Cada linha de servidor acima deve ser executada em **seu próprio terminal**;
+os dois nós podem rodar no mesmo computador, pois usam portas diferentes.
 
 Para abrir um cliente gráfico, informe os endereços de todos os servidores que
 ele poderá consultar após uma falha:
@@ -46,7 +56,8 @@ ele poderá consultar após uma falha:
 ```
 
 Sem parâmetros, a janela permite informar nome e servidores. Abra outras
-instâncias com nomes diferentes para simular vários jogadores.
+instâncias com nomes diferentes para simular vários jogadores. Cada cliente
+também ocupa um terminal separado.
 
 ### Demonstrar troca de líder
 
@@ -55,6 +66,12 @@ instâncias com nomes diferentes para simular vários jogadores.
 3. Encerre o processo do servidor 2 (Ctrl+C no terminal dele).
 4. Aguarde a eleição do nó 1. Os clientes consultam os endereços configurados,
    reconectam ao novo líder com o mesmo ID e voltam a receber o mundo replicado.
+
+Nos logs do nó 1, procure `Leader 2 não respondeu; iniciando eleição` e depois
+`Líder conhecido: nó 1`. Confira também se os clientes continuam movimentando
+os mesmos jogadores. O nó 1 já estava em execução: ele assume o papel de líder;
+nenhum novo processo é iniciado. Ao fechar **ambos** os servidores, a partida
+é perdida porque o estado é mantido em memória.
 
 O líder replica o estado após cada entrada ou movimento e também a cada 250 ms.
 A réplica é mantida em memória. Se nenhum servidor reserva receber uma revisão
@@ -68,19 +85,27 @@ $env:TEST_DOTNET_PATH = (Resolve-Path .\.dotnet\dotnet.exe).Path
 & .\.dotnet\dotnet.exe run --project tests\AgarGame.SmokeTest
 ```
 
+Ele inicia dois servidores em portas livres, entra com dois jogadores, move um
+deles, derruba o líder e confere eleição, IDs, posições, massas, bolinhas e um
+novo movimento no líder substituto. O resultado esperado termina em
+`OK: RPC, réplica, eleição e continuidade do jogador.`
+
 ### Executar em máquinas diferentes
 
 Cada nó precisa anunciar um endereço alcançável pelos demais nós e clientes.
-Use `--advertise` com o endereço público ou privado da máquina e configure
-`--peers` com os endereços dos outros nós. Exemplo para um nó:
+Use `--advertise` com o endereço alcançável da máquina e configure `--peers`
+com os endereços dos outros nós. Exemplo com os IPs `192.168.1.10` e
+`192.168.1.11`, um comando em cada computador:
 
 ```powershell
 & .\.dotnet\dotnet.exe run --no-build --no-launch-profile --project src\AgarGame.Server -- --id 1 --port 5001 --advertise http://192.168.1.10:5001 --peers 2=http://192.168.1.11:5002
+& .\.dotnet\dotnet.exe run --no-build --no-launch-profile --project src\AgarGame.Server -- --id 2 --port 5002 --advertise http://192.168.1.11:5002 --peers 1=http://192.168.1.10:5001
 ```
 
 Libere a porta TCP do servidor no firewall. A comunicação entre os nós e os
 clientes deve usar HTTP/2; esta configuração de exemplo usa HTTP sem TLS e é
 adequada somente para uma rede de desenvolvimento confiável.
+Nos clientes, use `--servers http://192.168.1.10:5001,http://192.168.1.11:5002`.
 
 ### Cliente
 
@@ -102,3 +127,56 @@ consumido, abra uma nova instância para começar outra partida.
 | `src/AgarGame.Server` | Hospeda os serviços gRPC, mantém o mundo e administra o cluster. |
 | `src/AgarGame.Utils` | Tipos `PlayerState`, `PelletState` e operações geométricas reutilizadas pelo servidor. |
 | `AgarOnline.slnx` | Solução que agrupa os projetos. |
+
+## Como funciona
+
+### Entidades e mensagens
+
+| Origem → destino | RPC | Conteúdo e efeito |
+| --- | --- | --- |
+| Cliente → qualquer nó | `GetStatus` | Obtém o ID e o endereço do líder conhecido. |
+| Cliente → líder | `Join` | Envia nome; recebe ID do jogador. Na reconexão, envia também o ID anterior. |
+| Cliente → líder | `Move` | Envia ID e coordenadas alvo; o líder limita o deslocamento e resolve colisões. |
+| Cliente ↔ líder | `WatchWorld` | O cliente abre o stream; o líder envia snapshots com jogadores e bolinhas a cada 250 ms. |
+| Nó → nó | `Ping`, `Election`, `DeclareLeader` | Detecta falhas, consulta nós com ID maior e anuncia o vencedor. |
+| Líder → reserva | `ReplicateWorld` | Envia snapshot e revisão; a resposta informa se foi aceito. |
+| Candidato → outros nós | `GetWorld` | Busca a revisão mais recente antes de assumir a liderança. |
+
+O contrato das mensagens está em `src/AgarGame.Contracts/Protos/game.proto`. O
+gRPC gera as classes de transporte; a lógica do jogo e da eleição está no código
+do projeto. A arquitetura é **cliente-servidor com líder substituível**, não
+peer-to-peer.
+
+### Eleição Bully implementada
+
+`ClusterManager` inicia uma eleição depois que o servidor sobe. O nó consulta
+por RPC todos os pares de ID maior. Se algum responde, espera seu anúncio; se
+nenhum responde, anuncia a si próprio como líder. Um nó que recebe `Election`
+de outro com ID menor também inicia uma eleição. A cada 3 segundos, um nó que
+não é líder chama `Ping` no líder conhecido. Se ele não responde dentro do
+prazo, inicia nova eleição. Assim, ao encerrar o nó 2, o nó 1 pode assumir.
+
+### Estado, réplica e reconexão
+
+`GameWorld` guarda jogadores, posições, massas e bolinhas em memória. Só o
+líder processa `Join` e `Move`. Essas operações são serializadas por um
+`SemaphoreSlim`; o mundo também usa um bloqueio local ao alterar coleções e
+resolver colisões. Essa é sincronização **dentro do líder**, não um algoritmo de
+exclusão mútua distribuída. A regra atual só permite consumo quando a massa do
+jogador maior é pelo menos 1,25 vez a massa da vítima.
+
+Após cada entrada ou movimento, e periodicamente a cada 250 ms, o líder envia
+um snapshot completo aos pares. Cada mutação incrementa a revisão do mundo; a
+réplica só aplica revisões mais novas. Ao assumir, um novo líder consulta os
+outros nós e aproveita a revisão mais recente disponível. O cliente guarda seu
+ID, consulta os endereços configurados após uma desconexão e se registra de
+novo no líder encontrado com o mesmo ID. A interface Windows Forms desenha o
+snapshot recebido com a câmera centrada no jogador local.
+
+Não há relógio de Lamport, persistência, consenso com quórum ou garantia de
+recuperação quando nenhum nó reserva recebeu a última revisão. A eleição é uma
+implementação simplificada do Bully para o cenário demonstrado.
+
+Para preparar o artigo da primeira entrega, veja também
+[primeira-entrega.md](primeira-entrega.md). O relatório deve registrar as
+contribuições reais de cada integrante.
