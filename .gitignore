@@ -6,6 +6,13 @@
 # dotenv files
 .env
 
+context
+.dotnet/
+.dotnet-home/
+.dotnet-install.ps1
+.nuget/
+.test-build/
+
 # User-specific files
 *.rsuser
 *.suo

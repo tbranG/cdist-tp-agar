@@ -5,7 +5,8 @@ namespace AgarGame.Server.Services;
 
 public sealed class ClusterGrpcService(
     NodeConfiguration configuration,
-    ClusterManager clusterManager) : ClusterService.ClusterServiceBase
+    ClusterManager clusterManager,
+    GameWorld world) : ClusterService.ClusterServiceBase
 {
     public override Task<ElectionReply> Election(
         ElectionRequest request, ServerCallContext context)
@@ -17,8 +18,8 @@ public sealed class ClusterGrpcService(
     public override Task<Empty> DeclareLeader(
         LeaderAnnouncement request, ServerCallContext context)
     {
-        if (configuration.Peers.All(peer => peer.NodeId != request.LeaderId) &&
-            request.LeaderId != configuration.NodeId)
+        if (configuration.Peers.All(peer => peer.NodeId != request.LeaderId ||
+            peer.Address != request.LeaderAddress))
         {
             throw new RpcException(new Status(
                 StatusCode.InvalidArgument, "O líder anunciado não pertence à configuração do cluster."));
@@ -37,4 +38,26 @@ public sealed class ClusterGrpcService(
             LeaderId = leader.LeaderId
         });
     }
+
+    public override Task<ReplicaReply> ReplicateWorld(WorldReplica request, ServerCallContext context)
+    {
+        if (request.Snapshot is null)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument,
+                "A réplica não contém um estado do mundo."));
+        }
+
+        if (request.LeaderId != clusterManager.Leader.LeaderId ||
+            request.LeaderId == configuration.NodeId)
+        {
+            // Um antigo líder pode ainda ter uma chamada em trânsito durante a eleição.
+            return Task.FromResult(new ReplicaReply { Applied = false });
+        }
+
+        world.ApplyReplica(request.Snapshot);
+        return Task.FromResult(new ReplicaReply { Applied = true });
+    }
+
+    public override Task<WorldSnapshot> GetWorld(Empty request, ServerCallContext context) =>
+        Task.FromResult(world.CreateWorldSnapshot());
 }

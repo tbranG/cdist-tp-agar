@@ -8,15 +8,17 @@ public sealed class ClusterManager : BackgroundService
 {
     private readonly NodeConfiguration _configuration;
     private readonly ILogger<ClusterManager> _logger;
+    private readonly GameWorld _world;
     private readonly SemaphoreSlim _electionLock = new(1, 1);
     private readonly object _stateLock = new();
     private int _leaderId = -1;
     private string _leaderAddress = string.Empty;
 
-    public ClusterManager(NodeConfiguration configuration, ILogger<ClusterManager> logger)
+    public ClusterManager(NodeConfiguration configuration, ILogger<ClusterManager> logger, GameWorld world)
     {
         _configuration = configuration;
         _logger = logger;
+        _world = world;
     }
 
     public bool IsLeader
@@ -57,7 +59,13 @@ public sealed class ClusterManager : BackgroundService
             await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken);
 
             var leader = Leader;
-            if (leader.LeaderId < 0 || leader.LeaderId == _configuration.NodeId)
+            if (leader.LeaderId < 0)
+            {
+                await StartElectionAsync(stoppingToken);
+                continue;
+            }
+
+            if (leader.LeaderId == _configuration.NodeId)
             {
                 continue;
             }
@@ -86,20 +94,21 @@ public sealed class ClusterManager : BackgroundService
 
     /// <summary>
     /// Atualiza o líder conhecido do cluster manager. 
-    /// Se o líder anunciado tiver um ID menor que o líder atual, a atualização é ignorada.
+    /// Um líder de ID menor é válido após a queda do líder anterior.
     /// </summary>
     /// <param name="leaderId">Id do novo líder</param>
     /// <param name="address">Endereço do novo líder</param>
     /// <remarks>Este método é invocado tanto por meio de RPC, quanto localmente.</remarks>
     public void OnLeaderAnnouncement(int leaderId, string address)
     {
+        if (leaderId < _configuration.NodeId)
+        {
+            _ = Task.Run(() => StartElectionAsync(CancellationToken.None));
+            return;
+        }
+
         lock (_stateLock)
         {
-            if (leaderId < _leaderId)
-            {
-                return;
-            }
-
             _leaderId = leaderId;
             _leaderAddress = address;
         }
@@ -150,12 +159,33 @@ public sealed class ClusterManager : BackgroundService
                 return;
             }
 
+            await RecoverLatestWorldAsync(cancellationToken);
             OnLeaderAnnouncement(_configuration.NodeId, _configuration.Address);
             await AnnounceLeaderAsync(cancellationToken);
         }
         finally
         {
             _electionLock.Release();
+        }
+    }
+
+    private async Task RecoverLatestWorldAsync(CancellationToken cancellationToken)
+    {
+        foreach (var peer in _configuration.Peers)
+        {
+            try
+            {
+                using var channel = GrpcChannel.ForAddress(peer.Address);
+                var client = new ClusterService.ClusterServiceClient(channel);
+                var snapshot = await client.GetWorldAsync(new Empty(),
+                    deadline: DateTime.UtcNow.AddSeconds(2), cancellationToken: cancellationToken);
+                _world.ApplyReplica(snapshot);
+            }
+            catch (RpcException exception) when (
+                exception.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded)
+            {
+                _logger.LogDebug("Nó {PeerId} indisponível durante recuperação", peer.NodeId);
+            }
         }
     }
 

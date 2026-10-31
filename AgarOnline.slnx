@@ -5,4 +5,7 @@
     <Project Path="src/AgarGame.Server/AgarGame.Server.csproj" />
     <Project Path="src/AgarGame.Utils/AgarGame.Utils.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AgarGame.SmokeTest/AgarGame.SmokeTest.csproj" />
+  </Folder>
 </Solution>

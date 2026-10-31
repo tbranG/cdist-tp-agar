@@ -7,6 +7,7 @@ public sealed class GameGrpcService(
     NodeConfiguration configuration,
     ClusterManager clusterManager,
     GameWorld world,
+    WorldReplication replication,
     ILogger<GameGrpcService> logger) : GameService.GameServiceBase
 {
     public override Task<StatusReply> GetStatus(
@@ -22,56 +23,96 @@ public sealed class GameGrpcService(
         });
     }
 
-    public override Task<JoinReply> Join(JoinRequest request, ServerCallContext context)
+    public override async Task<JoinReply> Join(JoinRequest request, ServerCallContext context)
     {
         if (!clusterManager.IsLeader)
         {
-            return Task.FromResult(new JoinReply
+            return new JoinReply
             {
                 Message = $"Este nó não é o líder. Conecte-se a {clusterManager.Leader.LeaderAddress}."
-            });
+            };
         }
 
         var name = request.PlayerName.Trim();
         if (name.Length is < 1 or > 20)
         {
-            return Task.FromResult(new JoinReply
+            return new JoinReply
             {
                 Message = "O nome do jogador deve ter de 1 a 20 caracteres."
-            });
+            };
         }
 
-        var playerId = world.AddPlayer(name);
-        logger.LogInformation("Jogador {PlayerName} entrou no jogo", name);
-        return Task.FromResult(new JoinReply
+        await replication.MutationLock.WaitAsync(context.CancellationToken);
+        try
         {
-            Accepted = true,
-            PlayerId = playerId,
-            Message = $"Bem-vindo, {name}!"
-        });
+            if (!clusterManager.IsLeader)
+            {
+                return new JoinReply { Message = "O líder mudou. Tente novamente." };
+            }
+
+            if (!string.IsNullOrEmpty(request.PlayerId))
+            {
+                return world.HasPlayer(request.PlayerId, name)
+                    ? new JoinReply { Accepted = true, PlayerId = request.PlayerId,
+                        Message = $"Reconectado como {name}." }
+                    : new JoinReply { Message = "Identidade não encontrada no estado do novo líder." };
+            }
+
+            var playerId = world.AddPlayer(name);
+            await replication.PublishAsync(world.CreateWorldSnapshot(), context.CancellationToken);
+            logger.LogInformation("Jogador {PlayerName} entrou no jogo", name);
+            return new JoinReply
+            {
+                Accepted = true,
+                PlayerId = playerId,
+                Message = $"Bem-vindo, {name}!"
+            };
+        }
+        finally
+        {
+            replication.MutationLock.Release();
+        }
     }
 
-    public override Task<ActionReply> Move(MoveRequest request, ServerCallContext context)
+    public override async Task<ActionReply> Move(MoveRequest request, ServerCallContext context)
     {
         if (!clusterManager.IsLeader)
         {
-            return Task.FromResult(new ActionReply
+            return new ActionReply
             {
                 Message = $"Este nó não é o líder. Conecte-se a {clusterManager.Leader.LeaderAddress}."
-            });
+            };
         }
 
         if (!float.IsFinite(request.TargetX) || !float.IsFinite(request.TargetY))
         {
-            return Task.FromResult(new ActionReply { Message = "A posição informada é inválida." });
+            return new ActionReply { Message = "A posição informada é inválida." };
         }
 
-        var moved = world.MovePlayer(request.PlayerId, request.TargetX, request.TargetY);
-        return Task.FromResult(new ActionReply
+        await replication.MutationLock.WaitAsync(context.CancellationToken);
+        try
         {
-            Accepted = moved,
-            Message = moved ? "Movimento aplicado." : "Jogador inexistente ou consumido."
-        });
+            if (!clusterManager.IsLeader)
+            {
+                return new ActionReply { Message = "O líder mudou. Tente novamente." };
+            }
+
+            var moved = world.MovePlayer(request.PlayerId, request.TargetX, request.TargetY);
+            if (moved)
+            {
+                await replication.PublishAsync(world.CreateWorldSnapshot(), context.CancellationToken);
+            }
+
+            return new ActionReply
+            {
+                Accepted = moved,
+                Message = moved ? "Movimento aplicado." : "Jogador inexistente ou consumido."
+            };
+        }
+        finally
+        {
+            replication.MutationLock.Release();
+        }
     }
 
     public override async Task WatchWorld(
@@ -87,10 +128,21 @@ public sealed class GameGrpcService(
                 $"Este nó não é o líder. Conecte-se a {leader.LeaderAddress}."));
         }
 
-        while (!context.CancellationToken.IsCancellationRequested)
+        try
         {
-            await responseStream.WriteAsync(world.CreateWorldSnapshot());
-            await Task.Delay(TimeSpan.FromMilliseconds(250), context.CancellationToken);
+            while (!context.CancellationToken.IsCancellationRequested)
+            {
+                if (!clusterManager.IsLeader)
+                {
+                    throw new RpcException(new Status(StatusCode.Unavailable, "Líder alterado."));
+                }
+                await responseStream.WriteAsync(world.CreateWorldSnapshot());
+                await Task.Delay(TimeSpan.FromMilliseconds(250), context.CancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+            // O cliente fechou o stream normalmente.
         }
     }
 }

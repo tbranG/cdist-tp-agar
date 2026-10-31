@@ -12,6 +12,7 @@ public sealed class GameWorld
     private readonly Random _random = new();
     private readonly Dictionary<string, PlayerState> _players = new();
     private readonly List<PelletState> _pellets = new();
+    private long _revision;
 
     public GameWorld()
     {
@@ -37,7 +38,16 @@ public sealed class GameWorld
                 (float)(_random.NextDouble() * MapWidth),
                 (float)(_random.NextDouble() * MapHeight),
                 10));
+            _revision++;
             return id;
+        }
+    }
+
+    public bool HasPlayer(string id, string name)
+    {
+        lock (_lock)
+        {
+            return _players.TryGetValue(id, out var player) && player.Name == name;
         }
     }
 
@@ -71,6 +81,7 @@ public sealed class GameWorld
             player.Y += deltaY * scale;
             ConsumePellets(player);
             ConsumePlayers(player);
+            _revision++;
             return true;
         }
     }
@@ -82,7 +93,7 @@ public sealed class GameWorld
     {
         lock (_lock)
         {
-            var snapshot = new WorldSnapshot();
+            var snapshot = new WorldSnapshot { Revision = _revision };
             snapshot.Players.Add(_players.Values.Select(player => new Player
             {
                 Id = player.Id,
@@ -98,6 +109,30 @@ public sealed class GameWorld
                 Y = pellet.Y
             }));
             return snapshot;
+        }
+    }
+
+    public bool ApplyReplica(WorldSnapshot snapshot)
+    {
+        lock (_lock)
+        {
+            if (snapshot.Revision <= _revision)
+            {
+                return false;
+            }
+
+            _players.Clear();
+            foreach (var player in snapshot.Players)
+            {
+                _players.Add(player.Id, new PlayerState(
+                    player.Id, player.Name, player.X, player.Y, player.Mass));
+            }
+
+            _pellets.Clear();
+            _pellets.AddRange(snapshot.Pellets.Select(pellet =>
+                new PelletState(pellet.Id, pellet.X, pellet.Y)));
+            _revision = snapshot.Revision;
+            return true;
         }
     }
 

@@ -4,6 +4,8 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 
 var configuration = NodeConfiguration.Parse(args);
 var builder = WebApplication.CreateBuilder(args);
+builder.Logging.ClearProviders();
+builder.Logging.AddConsole();
 
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -15,6 +17,9 @@ builder.Services.AddGrpc();
 builder.Services.AddSingleton(configuration);
 builder.Services.AddSingleton<ClusterManager>();
 builder.Services.AddSingleton<GameWorld>();
+builder.Services.AddSingleton<WorldReplication>();
+builder.Services.AddHostedService(serviceProvider =>
+    serviceProvider.GetRequiredService<WorldReplication>());
 builder.Services.AddHostedService(serviceProvider =>
     serviceProvider.GetRequiredService<ClusterManager>());
 
