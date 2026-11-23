@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Grpc.Net.Client" Version="2.67.0" />
     <ProjectReference Include="../../src/AgarGame.Contracts/AgarGame.Contracts.csproj" />
   </ItemGroup>

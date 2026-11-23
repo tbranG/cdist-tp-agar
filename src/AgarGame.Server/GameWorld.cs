@@ -13,6 +13,7 @@ public sealed class GameWorld
     private readonly Dictionary<string, PlayerState> _players = new();
     private readonly List<PelletState> _pellets = new();
     private long _revision;
+    private bool _hasAppliedReplica;
 
     public GameWorld()
     {
@@ -112,13 +113,25 @@ public sealed class GameWorld
         }
     }
 
-    public bool ApplyReplica(WorldSnapshot snapshot)
+    /// <summary>
+    /// Aplica revisões mais novas. A primeira revisão zero só pode substituir
+    /// o mundo provisório quando recebida pelo serviço do líder conhecido.
+    /// Consultas a outros candidatos durante a eleição mantêm a comparação estrita.
+    /// </summary>
+    public ReplicaReply ApplyReplica(WorldSnapshot snapshot, bool allowInitialSync = false)
     {
         lock (_lock)
         {
-            if (snapshot.Revision <= _revision)
+            if (snapshot.Revision < _revision)
             {
-                return false;
+                return new ReplicaReply { Status = ReplicaStatus.Stale, Revision = _revision };
+            }
+
+            var initialSync = allowInitialSync && !_hasAppliedReplica &&
+                _revision == 0 && snapshot.Revision == 0;
+            if (snapshot.Revision == _revision && !initialSync)
+            {
+                return new ReplicaReply { Status = ReplicaStatus.AlreadyCurrent, Revision = _revision };
             }
 
             _players.Clear();
@@ -132,7 +145,13 @@ public sealed class GameWorld
             _pellets.AddRange(snapshot.Pellets.Select(pellet =>
                 new PelletState(pellet.Id, pellet.X, pellet.Y)));
             _revision = snapshot.Revision;
-            return true;
+            _hasAppliedReplica = true;
+            return new ReplicaReply
+            {
+                Applied = true,
+                Status = ReplicaStatus.Applied,
+                Revision = _revision
+            };
         }
     }
 

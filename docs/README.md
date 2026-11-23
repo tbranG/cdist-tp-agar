@@ -52,7 +52,7 @@ Para abrir um cliente gráfico, informe os endereços de todos os servidores que
 ele poderá consultar após uma falha:
 
 ```powershell
-& .\.dotnet\dotnet.exe run --no-build --project src\AgarGame.Client -- --name Ana --servers http://localhost:5001,http://localhost:5002
+& .\.dotnet\dotnet.exe run --no-build --project src\AgarGame.Client -- --name Jogador1 --servers http://localhost:5001,http://localhost:5002
 ```
 
 Sem parâmetros, a janela permite informar nome e servidores. Abra outras
@@ -126,6 +126,7 @@ consumido, abra uma nova instância para começar outra partida.
 | `src/AgarGame.Contracts/Protos/game.proto` | Contrato protobuf dos serviços, pedidos, respostas e estado do mundo. |
 | `src/AgarGame.Server` | Hospeda os serviços gRPC, mantém o mundo e administra o cluster. |
 | `src/AgarGame.Utils` | Tipos `PlayerState`, `PelletState` e operações geométricas reutilizadas pelo servidor. |
+| `tests/AgarGame.ReplicationChecks` | Testes locais do controle de réplicas e de mensagens concorrentes. |
 | `AgarOnline.slnx` | Solução que agrupa os projetos. |
 
 ## Como funciona
@@ -139,7 +140,7 @@ consumido, abra uma nova instância para começar outra partida.
 | Cliente → líder | `Move` | Envia ID e coordenadas alvo; o líder limita o deslocamento e resolve colisões. |
 | Cliente ↔ líder | `WatchWorld` | O cliente abre o stream; o líder envia snapshots com jogadores e bolinhas a cada 250 ms. |
 | Nó → nó | `Ping`, `Election`, `DeclareLeader` | Detecta falhas, consulta nós com ID maior e anuncia o vencedor. |
-| Líder → reserva | `ReplicateWorld` | Envia snapshot e revisão; a resposta informa se foi aceito. |
+| Líder → reserva | `ReplicateWorld` | Envia snapshot e revisão; recebe resultado da aplicação e revisão da reserva. |
 | Candidato → outros nós | `GetWorld` | Busca a revisão mais recente antes de assumir a liderança. |
 
 O contrato das mensagens está em `src/AgarGame.Contracts/Protos/game.proto`. O
@@ -167,11 +168,29 @@ jogador maior é pelo menos 1,25 vez a massa da vítima.
 
 Após cada entrada ou movimento, e periodicamente a cada 250 ms, o líder envia
 um snapshot completo aos pares. Cada mutação incrementa a revisão do mundo; a
-réplica só aplica revisões mais novas. Ao assumir, um novo líder consulta os
+réplica aplica revisões mais novas, com uma exceção para a primeira cópia na
+revisão zero recebida do líder conhecido. Ao assumir, um novo líder consulta os
 outros nós e aproveita a revisão mais recente disponível. O cliente guarda seu
 ID, consulta os endereços configurados após uma desconexão e se registra de
 novo no líder encontrado com o mesmo ID. A interface Windows Forms desenha o
 snapshot recebido com a câmera centrada no jogador local.
+
+### Controle de réplicas
+
+A primeira cópia do líder sincroniza os alimentos iniciais, mesmo na revisão
+zero. Depois, cópias repetidas ou antigas não sobrescrevem o mundo. A resposta
+informa aplicação, repetição, descarte ou recusa e a revisão mantida na reserva.
+Repetições e cópias antigas não são registradas como indisponibilidade.
+
+Para testar essa lógica sem interface gráfica, no Windows ou macOS com o SDK
+.NET 10 disponível no terminal, execute na raiz do repositório:
+
+```bash
+dotnet run --project tests/AgarGame.ReplicationChecks
+```
+
+O teste verifica dez cenários, incluindo cópias concorrentes. O resultado
+esperado termina em `OK: 10/10 verificações complementares.`
 
 Não há relógio de Lamport, persistência, consenso com quórum ou garantia de
 recuperação quando nenhum nó reserva recebeu a última revisão. A eleição é uma

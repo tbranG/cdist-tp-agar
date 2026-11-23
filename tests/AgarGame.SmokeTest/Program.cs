@@ -24,9 +24,17 @@ try
     var client1 = new GameService.GameServiceClient(channel1);
     var client2 = new GameService.GameServiceClient(channel2);
     var cluster1 = new ClusterService.ClusterServiceClient(channel1);
+    var cluster2 = new ClusterService.ClusterServiceClient(channel2);
 
     await UntilAsync(async () => (await client1.GetStatusAsync(new StatusRequest(),
         deadline: DateTime.UtcNow.AddSeconds(2))).LeaderId == 2, "eleição inicial");
+
+    await UntilAsync(async () =>
+    {
+        var leaderWorld = await cluster2.GetWorldAsync(new Empty());
+        var replicaWorld = await cluster1.GetWorldAsync(new Empty());
+        return leaderWorld.Revision == 0 && replicaWorld.Equals(leaderWorld);
+    }, "sincronização inicial antes da entrada de jogadores");
 
     var joined = await client2.JoinAsync(new JoinRequest { PlayerName = "Teste" });
     Check(joined.Accepted && !string.IsNullOrEmpty(joined.PlayerId), "Join no líder");
@@ -47,6 +55,17 @@ try
         "replicação do movimento");
     var replicated = await cluster1.GetWorldAsync(new Empty());
 
+    var duplicateReply = await cluster1.ReplicateWorldAsync(
+        new WorldReplica { LeaderId = 2, Snapshot = replicated });
+    Check(!duplicateReply.Applied && duplicateReply.Status == ReplicaStatus.AlreadyCurrent &&
+        duplicateReply.Revision == replicated.Revision, "confirmação de cópia repetida por gRPC");
+    var older = replicated.Clone();
+    older.Revision--;
+    var olderReply = await cluster1.ReplicateWorldAsync(
+        new WorldReplica { LeaderId = 2, Snapshot = older });
+    Check(!olderReply.Applied && olderReply.Status == ReplicaStatus.Stale &&
+        olderReply.Revision == replicated.Revision, "confirmação de cópia antiga por gRPC");
+
     node2.Kill(entireProcessTree: true);
     await node2.WaitForExitAsync();
     await UntilAsync(async () => (await client1.GetStatusAsync(new StatusRequest(),
@@ -56,7 +75,8 @@ try
     stale.Revision += 1000;
     var staleReply = await cluster1.ReplicateWorldAsync(
         new WorldReplica { LeaderId = 2, Snapshot = stale });
-    Check(!staleReply.Applied, "réplica antiga recusada");
+    Check(!staleReply.Applied && staleReply.Status == ReplicaStatus.RejectedLeader,
+        "réplica do líder antigo recusada");
     Check((await cluster1.GetWorldAsync(new Empty())).Revision == replicated.Revision,
         "réplica do líder antigo ignorada");
 

@@ -51,11 +51,14 @@ public sealed class ClusterGrpcService(
             request.LeaderId == configuration.NodeId)
         {
             // Um antigo líder pode ainda ter uma chamada em trânsito durante a eleição.
-            return Task.FromResult(new ReplicaReply { Applied = false });
+            return Task.FromResult(new ReplicaReply
+            {
+                Status = ReplicaStatus.RejectedLeader,
+                Revision = world.CreateWorldSnapshot().Revision
+            });
         }
 
-        world.ApplyReplica(request.Snapshot);
-        return Task.FromResult(new ReplicaReply { Applied = true });
+        return Task.FromResult(world.ApplyReplica(request.Snapshot, allowInitialSync: true));
     }
 
     public override Task<WorldSnapshot> GetWorld(Empty request, ServerCallContext context) =>

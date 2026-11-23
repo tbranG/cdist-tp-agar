@@ -64,7 +64,18 @@ message WorldReplica {
 }
 
 message ReplicaReply {
+  // true somente quando o snapshot alterou o estado da reserva.
   bool applied = 1;
+  ReplicaStatus status = 2;
+  int64 revision = 3;
+}
+
+enum ReplicaStatus {
+  REPLICA_STATUS_UNSPECIFIED = 0;
+  REPLICA_STATUS_APPLIED = 1;
+  REPLICA_STATUS_ALREADY_CURRENT = 2;
+  REPLICA_STATUS_STALE = 3;
+  REPLICA_STATUS_REJECTED_LEADER = 4;
 }
 
 message Player {
