@@ -70,8 +70,15 @@ também ocupa um terminal separado.
 Nos logs do nó 1, procure `Leader 2 não respondeu; iniciando eleição` e depois
 `Líder conhecido: nó 1`. Confira também se os clientes continuam movimentando
 os mesmos jogadores. O nó 1 já estava em execução: ele assume o papel de líder;
-nenhum novo processo é iniciado. Ao fechar **ambos** os servidores, a partida
-é perdida porque o estado é mantido em memória.
+nenhum novo processo é iniciado.
+
+5. Para ver o retorno do líder, inicie de novo o servidor 2 com o mesmo comando.
+   Ele copia o mundo do nó 1, retoma a liderança e os clientes migram para ele
+   sem perder posição nem massa.
+
+Ao fechar **ambos** os servidores, a partida é perdida porque o estado é
+mantido em memória. Quando os servidores voltam, o cliente aberto é avisado
+(`Partida anterior perdida; você recomeçou.`) e entra como jogador novo.
 
 O líder replica o estado após cada entrada ou movimento e também a cada 250 ms.
 A réplica é mantida em memória. Se nenhum servidor reserva receber uma revisão
@@ -89,6 +96,22 @@ Ele inicia dois servidores em portas livres, entra com dois jogadores, move um
 deles, derruba o líder e confere eleição, IDs, posições, massas, bolinhas e um
 novo movimento no líder substituto. O resultado esperado termina em
 `OK: RPC, réplica, eleição e continuidade do jogador.`
+
+### Testar os cenários de falha
+
+O projeto `tests/AgarGame.FailureTests` provoca seis falhas com servidores
+reais: quedas sucessivas do líder com três nós, retorno do líder antigo, queda
+e retorno da reserva, queda de todos os servidores, configuração inconsistente
+entre nós e um líder pausado que gera dois líderes. Depois de compilar a
+solução, na raiz do repositório:
+
+```powershell
+dotnet run --no-build --project tests\AgarGame.FailureTests
+```
+
+O resultado esperado termina em `OK: 6/6 cenários de falha.` Acrescente
+`-- --verbose` para ver os logs dos servidores ou `-- --only 2,6` para rodar
+apenas alguns cenários.
 
 ### Executar em máquinas diferentes
 
@@ -115,7 +138,9 @@ stream `WatchWorld` e enviar pedidos `Move`.
 
 O cliente recebe snapshots a cada 250 ms e desenha jogadores e bolinhas numa
 janela com câmera centrada no jogador local. W/A/S/D enviam pedidos `Move`.
-O ID retornado por `Join` é reutilizado após uma reconexão. Se o jogador for
+O ID retornado por `Join` é reutilizado após uma reconexão. Se o líder não
+conhecer mais esse ID (todos os servidores reiniciaram), `Join` responde com
+`identity_lost` e o cliente entra como jogador novo. Se o jogador for
 consumido, abra uma nova instância para começar outra partida.
 
 ## Estrutura da solução
@@ -127,6 +152,8 @@ consumido, abra uma nova instância para começar outra partida.
 | `src/AgarGame.Server` | Hospeda os serviços gRPC, mantém o mundo e administra o cluster. |
 | `src/AgarGame.Utils` | Tipos `PlayerState`, `PelletState` e operações geométricas reutilizadas pelo servidor. |
 | `tests/AgarGame.ReplicationChecks` | Testes locais do controle de réplicas e de mensagens concorrentes. |
+| `tests/AgarGame.SmokeTest` | Teste de ponta a ponta da queda do líder com dois nós. |
+| `tests/AgarGame.FailureTests` | Seis cenários de falha com servidores reais. |
 | `AgarOnline.slnx` | Solução que agrupa os projetos. |
 
 ## Como funciona
@@ -195,6 +222,19 @@ esperado termina em `OK: 10/10 verificações complementares.`
 Não há relógio de Lamport, persistência, consenso com quórum ou garantia de
 recuperação quando nenhum nó reserva recebeu a última revisão. A eleição é uma
 implementação simplificada do Bully para o cenário demonstrado.
+
+### Tratamento de falhas
+
+Os nós detectam a queda do líder por `Ping`, elegem outro com Bully, recuperam
+a revisão mais recente antes de assumir e continuam no ar diante de erros de
+RPC inesperados. Se dois nós acabam líderes ao mesmo tempo (um líder lento
+confundido com um líder morto), a réplica recusada dispara nova eleição e sobra
+um só. O cliente reconecta pelo mesmo ID ou, se a partida se perdeu, entra de
+novo.
+
+Durante uma partição de rede prolongada, cada lado pode ter seu próprio líder e
+aceitar jogadas. Quando a comunicação volta, prevalece a revisão mais nova
+inteira e as jogadas do outro lado se perdem; evitar isso exigiria quórum.
 
 Para preparar o artigo da primeira entrega, veja também
 [primeira-entrega.md](primeira-entrega.md). O relatório deve registrar as

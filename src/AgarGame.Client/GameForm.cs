@@ -76,6 +76,7 @@ internal sealed class GameForm : Form
 
     private async Task RunConnectionAsync(CancellationToken cancellationToken)
     {
+        var identityLost = false;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
@@ -96,6 +97,17 @@ internal sealed class GameForm : Form
                     PlayerId = _playerId ?? string.Empty
                 }, deadline: DateTime.UtcNow.AddSeconds(3), cancellationToken: cancellationToken);
 
+                if (join.IdentityLost)
+                {
+                    // O líder atual não conhece este ID: a partida anterior se perdeu
+                    // (por exemplo, todos os servidores reiniciaram). Repetir o mesmo ID
+                    // nunca daria certo, então o cliente entra de novo como jogador novo.
+                    _playerId = null;
+                    identityLost = true;
+                    SetStatus("Sua partida anterior foi perdida nos servidores; entrando como novo jogador...");
+                    continue;
+                }
+
                 if (!join.Accepted)
                 {
                     SetStatus(join.Message);
@@ -105,7 +117,9 @@ internal sealed class GameForm : Form
 
                 _playerId = join.PlayerId;
                 _client = client;
-                SetStatus($"{join.Message} Líder: {address} | W/A/S/D para mover");
+                SetStatus((identityLost ? "Partida anterior perdida; você recomeçou. " : string.Empty) +
+                    $"{join.Message} Líder: {address} | W/A/S/D para mover");
+                identityLost = false;
                 using var call = client.WatchWorld(new WatchRequest(), cancellationToken: cancellationToken);
                 await foreach (var snapshot in call.ResponseStream.ReadAllAsync(cancellationToken))
                 {
@@ -131,12 +145,14 @@ internal sealed class GameForm : Form
             {
                 break;
             }
-            catch (RpcException exception) when (exception.StatusCode is
-                StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.FailedPrecondition)
+            catch (RpcException exception) when (!cancellationToken.IsCancellationRequested)
             {
-                SetStatus("Conexão perdida; procurando o novo líder...");
+                // Qualquer código de erro (não só Unavailable) deve levar a uma nova
+                // busca pelo líder. Antes, um código inesperado encerrava esta tarefa
+                // e a janela parava de reconectar sem avisar.
+                SetStatus($"Conexão perdida ({exception.StatusCode}); procurando o novo líder...");
             }
-            catch (HttpRequestException)
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
                 SetStatus("Servidor indisponível; tentando reconectar...");
             }
@@ -165,8 +181,8 @@ internal sealed class GameForm : Form
                     return status.LeaderAddress;
                 }
             }
-            catch (RpcException exception) when (exception.StatusCode is
-                StatusCode.Unavailable or StatusCode.DeadlineExceeded) { }
+            // Um endereço com problema não pode impedir a consulta aos próximos.
+            catch (RpcException) when (!cancellationToken.IsCancellationRequested) { }
             catch (HttpRequestException) { }
         }
 

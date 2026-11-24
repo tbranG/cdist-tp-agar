@@ -51,6 +51,13 @@ public sealed class ClusterGrpcService(
             request.LeaderId == configuration.NodeId)
         {
             // Um antigo líder pode ainda ter uma chamada em trânsito durante a eleição.
+            // Se o remetente continua vivo e agindo como líder, há dois líderes:
+            // o ClusterManager inicia uma eleição para sobrar só um.
+            if (request.LeaderId != configuration.NodeId)
+            {
+                clusterManager.OnConflictingLeader(request.LeaderId);
+            }
+
             return Task.FromResult(new ReplicaReply
             {
                 Status = ReplicaStatus.RejectedLeader,

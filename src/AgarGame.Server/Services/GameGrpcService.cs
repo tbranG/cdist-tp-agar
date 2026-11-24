@@ -55,7 +55,14 @@ public sealed class GameGrpcService(
                 return world.HasPlayer(request.PlayerId, name)
                     ? new JoinReply { Accepted = true, PlayerId = request.PlayerId,
                         Message = $"Reconectado como {name}." }
-                    : new JoinReply { Message = "Identidade não encontrada no estado do novo líder." };
+                    : new JoinReply
+                    {
+                        // O líder já recuperou a revisão mais recente dos outros nós antes
+                        // de assumir; se o jogador não está nela, a partida dele se perdeu
+                        // (ex.: todos os servidores caíram). Tentar de novo não adianta.
+                        IdentityLost = true,
+                        Message = "Identidade não encontrada no estado do novo líder."
+                    };
             }
 
             var playerId = world.AddPlayer(name);

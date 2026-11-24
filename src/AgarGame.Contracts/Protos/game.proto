@@ -37,6 +37,10 @@ message JoinReply {
   bool accepted = 1;
   string player_id = 2;
   string message = 3;
+  // true quando a reconexão usou um ID que não existe no estado do líder atual
+  // (por exemplo, após a queda de todos os servidores). O cliente deve entrar
+  // novamente sem ID em vez de repetir a mesma tentativa.
+  bool identity_lost = 4;
 }
 
 message MoveRequest {

@@ -13,6 +13,8 @@ public sealed class ClusterManager : BackgroundService
     private readonly object _stateLock = new();
     private int _leaderId = -1;
     private string _leaderAddress = string.Empty;
+    private long _lastConflictElection; // 0 = nenhuma eleição por conflito ainda
+    private static readonly TimeSpan ConflictElectionInterval = TimeSpan.FromSeconds(3);
 
     public ClusterManager(NodeConfiguration configuration, ILogger<ClusterManager> logger, GameWorld world)
     {
@@ -52,32 +54,66 @@ public sealed class ClusterManager : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
-        await StartElectionAsync(stoppingToken);
+        await RunSafelyAsync(() => StartElectionAsync(stoppingToken), "eleição inicial", stoppingToken);
 
         while (!stoppingToken.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken);
-
-            var leader = Leader;
-            if (leader.LeaderId < 0)
-            {
-                await StartElectionAsync(stoppingToken);
-                continue;
-            }
-
-            if (leader.LeaderId == _configuration.NodeId)
-            {
-                continue;
-            }
-
-            var leaderPeer = _configuration.Peers.FirstOrDefault(peer => peer.NodeId == leader.LeaderId);
-            if (leaderPeer is null || !await IsPeerAliveAsync(leaderPeer, stoppingToken))
-            {
-                _logger.LogWarning("Leader {LeaderId} não respondeu; iniciando eleição", leader.LeaderId);
-                await StartElectionAsync(stoppingToken);
-            }
+            await RunSafelyAsync(() => CheckLeaderAsync(stoppingToken), "verificação do líder", stoppingToken);
         }
     }
+
+    /// <summary>
+    /// Detector de falhas: um nó que não é líder faz Ping no líder conhecido.
+    /// Sem resposta dentro do prazo, o líder é considerado falho e começa uma eleição.
+    /// </summary>
+    private async Task CheckLeaderAsync(CancellationToken stoppingToken)
+    {
+        var leader = Leader;
+        if (leader.LeaderId < 0)
+        {
+            await StartElectionAsync(stoppingToken);
+            return;
+        }
+
+        if (leader.LeaderId == _configuration.NodeId)
+        {
+            return;
+        }
+
+        var leaderPeer = _configuration.Peers.FirstOrDefault(peer => peer.NodeId == leader.LeaderId);
+        if (leaderPeer is null || !await IsPeerAliveAsync(leaderPeer, stoppingToken))
+        {
+            _logger.LogWarning("Leader {LeaderId} não respondeu; iniciando eleição", leader.LeaderId);
+            await StartElectionAsync(stoppingToken);
+        }
+    }
+
+    /// <summary>
+    /// Executa uma etapa do laço de eleição sem deixar que um erro inesperado
+    /// encerre o serviço. Por padrão, o .NET encerra o processo inteiro quando um
+    /// BackgroundService lança exceção; aqui o erro é registrado e a próxima
+    /// verificação (3 s depois) tenta de novo.
+    /// </summary>
+    private async Task RunSafelyAsync(Func<Task> step, string description, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await step();
+        }
+        catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+        {
+            _logger.LogError(exception, "Erro inesperado na {Step}; nova tentativa na próxima verificação", description);
+        }
+    }
+
+    /// <summary>
+    /// Inicia uma eleição fora da chamada RPC que a provocou, registrando
+    /// qualquer erro em vez de deixá-lo sem observação.
+    /// </summary>
+    private void StartElectionInBackground() =>
+        _ = Task.Run(() => RunSafelyAsync(
+            () => StartElectionAsync(CancellationToken.None), "eleição disparada por outro nó", CancellationToken.None));
 
     /// <summary>
     /// Notifica o peer que será iniciado uma eleição. Prossegue apenas se o peer tiver um Id maior que o Id do nó atual.
@@ -88,12 +124,54 @@ public sealed class ClusterManager : BackgroundService
     {
         if (_configuration.NodeId > candidateId)
         {
-            _ = Task.Run(() => StartElectionAsync(CancellationToken.None));
+            StartElectionInBackground();
         }
     }
 
     /// <summary>
-    /// Atualiza o líder conhecido do cluster manager. 
+    /// Chamado quando chega uma réplica de um par que age como líder, mas não é o
+    /// líder que este nó conhece. Isso acontece depois de um falso positivo do
+    /// detector de falhas (líder pausado ou rede interrompida e restabelecida):
+    /// os dois lados se elegeram e nenhum faz Ping no outro, porque líderes não
+    /// verificam ninguém. Uma nova eleição Bully resolve o conflito: o nó de maior
+    /// ID vence, recupera a revisão mais nova e se anuncia ao outro.
+    /// </summary>
+    /// <param name="senderId">ID do nó que enviou a réplica como líder.</param>
+    /// <remarks>
+    /// Remetentes fora da configuração são ignorados. Enquanto este nó ainda não
+    /// conhece nenhum líder (início), o próprio laço de eleição resolve. As
+    /// eleições por conflito são limitadas a uma a cada 3 s, porque as réplicas
+    /// chegam a cada 250 ms.
+    /// </remarks>
+    public void OnConflictingLeader(int senderId)
+    {
+        if (_configuration.Peers.All(peer => peer.NodeId != senderId))
+        {
+            return;
+        }
+
+        var leader = Leader;
+        if (leader.LeaderId < 0 || leader.LeaderId == senderId)
+        {
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastConflictElection);
+        if ((last != 0 && now - last < (long)ConflictElectionInterval.TotalMilliseconds) ||
+            Interlocked.CompareExchange(ref _lastConflictElection, now, last) != last)
+        {
+            return;
+        }
+
+        _logger.LogWarning(
+            "Nó {SenderId} está agindo como líder, mas o líder conhecido é o nó {LeaderId}; iniciando eleição para resolver o conflito",
+            senderId, leader.LeaderId);
+        StartElectionInBackground();
+    }
+
+    /// <summary>
+    /// Atualiza o líder conhecido do cluster manager.
     /// Um líder de ID menor é válido após a queda do líder anterior.
     /// </summary>
     /// <param name="leaderId">Id do novo líder</param>
@@ -103,7 +181,7 @@ public sealed class ClusterManager : BackgroundService
     {
         if (leaderId < _configuration.NodeId)
         {
-            _ = Task.Run(() => StartElectionAsync(CancellationToken.None));
+            StartElectionInBackground();
             return;
         }
 
@@ -146,10 +224,11 @@ public sealed class ClusterManager : BackgroundService
 
                     higherNodeResponded |= reply.Alive;
                 }
-                catch (RpcException exception) when (
-                    exception.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded)
+                catch (RpcException exception) when (IsPeerFailure(exception, cancellationToken))
                 {
-                    _logger.LogDebug("Nó {PeerId} indisponível durante eleição", peer.NodeId);
+                    // Qualquer falha de comunicação conta como "não respondeu" no Bully.
+                    _logger.LogDebug("Nó {PeerId} indisponível durante eleição ({Status})",
+                        peer.NodeId, exception.StatusCode);
                 }
             }
 
@@ -181,10 +260,10 @@ public sealed class ClusterManager : BackgroundService
                     deadline: DateTime.UtcNow.AddSeconds(2), cancellationToken: cancellationToken);
                 _world.ApplyReplica(snapshot);
             }
-            catch (RpcException exception) when (
-                exception.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded)
+            catch (RpcException exception) when (IsPeerFailure(exception, cancellationToken))
             {
-                _logger.LogDebug("Nó {PeerId} indisponível durante recuperação", peer.NodeId);
+                _logger.LogDebug("Nó {PeerId} indisponível durante recuperação ({Status})",
+                    peer.NodeId, exception.StatusCode);
             }
         }
     }
@@ -216,6 +295,14 @@ public sealed class ClusterManager : BackgroundService
             {
                 _logger.LogDebug("Não foi possível anunciar ao nó {PeerId}", peer.NodeId);
             }
+            catch (RpcException exception) when (IsPeerFailure(exception, cancellationToken))
+            {
+                // Ex.: InvalidArgument quando o endereço anunciado não é o que o par
+                // tem na configuração (localhost x 127.0.0.1, IP errado em --advertise).
+                _logger.LogWarning(
+                    "Nó {PeerId} recusou o anúncio de líder ({Status}: {Detail}). Confira --peers e --advertise.",
+                    peer.NodeId, exception.StatusCode, exception.Status.Detail);
+            }
         }
     }
 
@@ -241,10 +328,16 @@ public sealed class ClusterManager : BackgroundService
 
             return true;
         }
-        catch (RpcException exception) when (
-            exception.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded)
+        catch (RpcException exception) when (IsPeerFailure(exception, cancellationToken))
         {
             return false;
         }
     }
+
+    /// <summary>
+    /// Um erro de RPC causado pelo par (indisponível, prazo esgotado, conexão
+    /// interrompida, recusa) e não pelo encerramento deste próprio nó.
+    /// </summary>
+    private static bool IsPeerFailure(RpcException exception, CancellationToken cancellationToken) =>
+        !cancellationToken.IsCancellationRequested;
 }

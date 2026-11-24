@@ -20,8 +20,17 @@ public sealed class WorldReplication(
         while (!stoppingToken.IsCancellationRequested)
         {
             await Task.Delay(250, stoppingToken);
-            if (clusterManager.IsLeader)
+            if (!clusterManager.IsLeader) continue;
+            try
+            {
                 await PublishAsync(world.CreateWorldSnapshot(), stoppingToken);
+            }
+            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+            {
+                // Um erro inesperado não pode encerrar o líder (o .NET encerra o
+                // processo quando um BackgroundService lança exceção).
+                logger.LogError(exception, "Erro inesperado na replicação periódica");
+            }
         }
     }
 
@@ -59,14 +68,14 @@ public sealed class WorldReplication(
                 if (_unavailablePeers.TryRemove(peer.NodeId, out _))
                     logger.LogInformation("Replicação restabelecida com nó {PeerId}", peer.NodeId);
             }
-            catch (RpcException exception) when (
-                exception.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded
-                    or StatusCode.FailedPrecondition)
+            catch (RpcException exception) when (!cancellationToken.IsCancellationRequested)
             {
-                if (!cancellationToken.IsCancellationRequested &&
-                    _unavailablePeers.TryAdd(peer.NodeId, 0))
-                    logger.LogWarning("Não foi possível replicar revisão {Revision} para nó {PeerId}",
-                        snapshot.Revision, peer.NodeId);
+                // Qualquer falha de comunicação com a reserva (indisponível, prazo,
+                // conexão interrompida no meio da chamada) marca o nó como fora de
+                // sincronia; o envio periódico tenta de novo a cada 250 ms.
+                if (_unavailablePeers.TryAdd(peer.NodeId, 0))
+                    logger.LogWarning("Não foi possível replicar revisão {Revision} para nó {PeerId} ({Status})",
+                        snapshot.Revision, peer.NodeId, exception.StatusCode);
             }
         });
 
