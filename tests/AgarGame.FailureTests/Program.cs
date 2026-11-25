@@ -228,7 +228,25 @@ async Task PausedLeaderConverges()
         await Until(async () => (await Game(n1).GetStatusAsync(new StatusRequest(), deadline: Deadline())).IsLeader,
             "nó 1 assume durante a pausa do nó 2");
         await Rejoin(n1, player, "Pausa");
-        await Move(n1, player, dx: 35);
+        var beforeMoves = await World(n1);
+        var current = PlayerIn(beforeMoves, player);
+        using var channel = GrpcChannel.ForAddress(n1.Address);
+        var client = new GameService.GameServiceClient(channel);
+        var request = new MoveRequest
+        {
+            PlayerId = player,
+            TargetX = current.X + (current.X < 500 ? 80 : -80),
+            TargetY = current.Y
+        };
+        const int moveCount = 6;
+        var moveDeadline = DateTime.UtcNow.AddSeconds(2); // Mesmo prazo do cliente gráfico.
+        var replies = await Task.WhenAll(Enumerable.Range(0, moveCount)
+            .Select(_ => client.MoveAsync(request, deadline: moveDeadline).ResponseAsync));
+        Check(replies.All(reply => reply.Accepted), "movimentos aceitos enquanto a reserva está pausada");
+        var afterMoves = await World(n1);
+        Check(afterMoves.Revision == beforeMoves.Revision + moveCount &&
+              PlayerIn(afterMoves, player).X != current.X,
+            "movimentos aplicados à partida enquanto a reserva está pausada");
     }
     finally
     {

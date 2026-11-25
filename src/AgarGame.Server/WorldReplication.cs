@@ -1,7 +1,6 @@
 using AgarGame.Contracts;
 using Grpc.Core;
 using Grpc.Net.Client;
-using System.Collections.Concurrent;
 
 namespace AgarGame.Server;
 
@@ -12,32 +11,35 @@ public sealed class WorldReplication(
     ILogger<WorldReplication> logger)
     : BackgroundService
 {
-    private readonly ConcurrentDictionary<int, byte> _unavailablePeers = new();
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromMilliseconds(250);
+    private readonly Dictionary<PeerNode, SemaphoreSlim> _peerWakeups =
+        configuration.Peers.ToDictionary(peer => peer, _ => new SemaphoreSlim(0, 1));
+
     public SemaphoreSlim MutationLock { get; } = new(1, 1);
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    public void NotifyWorldChanged()
     {
-        while (!stoppingToken.IsCancellationRequested)
+        // Join e Move sinalizam sob MutationLock. Uma notificação pendente basta:
+        // a reserva recebe o snapshot mais recente, mesmo após várias jogadas.
+        foreach (var wakeup in _peerWakeups.Values)
         {
-            await Task.Delay(250, stoppingToken);
-            if (!clusterManager.IsLeader) continue;
-            try
-            {
-                await PublishAsync(world.CreateWorldSnapshot(), stoppingToken);
-            }
-            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
-            {
-                // Um erro inesperado não pode encerrar o líder (o .NET encerra o
-                // processo quando um BackgroundService lança exceção).
-                logger.LogError(exception, "Erro inesperado na replicação periódica");
-            }
+            if (wakeup.CurrentCount == 0)
+                wakeup.Release();
         }
     }
 
-    public async Task PublishAsync(WorldSnapshot snapshot, CancellationToken cancellationToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(_peerWakeups.Select(pair => ReplicateToPeerAsync(pair.Key, pair.Value, stoppingToken)));
+
+    private async Task ReplicateToPeerAsync(PeerNode peer, SemaphoreSlim wakeup, CancellationToken stoppingToken)
     {
-        var tasks = configuration.Peers.Select(async peer =>
+        var unavailable = false;
+        while (!stoppingToken.IsCancellationRequested)
         {
+            await wakeup.WaitAsync(RetryInterval, stoppingToken);
+            if (!clusterManager.IsLeader) continue;
+
+            var snapshot = world.CreateWorldSnapshot();
             try
             {
                 using var channel = GrpcChannel.ForAddress(peer.Address);
@@ -49,36 +51,41 @@ public sealed class WorldReplication(
                         Snapshot = snapshot
                     },
                     deadline: DateTime.UtcNow.AddSeconds(2),
-                    cancellationToken: cancellationToken);
-                // Uma chamada periódica pode repetir uma revisão ou chegar depois
-                // de outra mais nova. Ambas indicam uma reserva alcançável e atualizada.
+                    cancellationToken: stoppingToken);
+                // Uma reserva pode já ter esta revisão ou uma mais nova.
                 var synchronized = reply.Applied ||
                     (reply.Status is ReplicaStatus.AlreadyCurrent or ReplicaStatus.Stale &&
                      reply.Revision >= snapshot.Revision);
                 if (!synchronized)
                 {
-                    if (!cancellationToken.IsCancellationRequested &&
-                        _unavailablePeers.TryAdd(peer.NodeId, 0))
+                    if (!unavailable)
                         logger.LogWarning(
                             "Nó {PeerId} recusou réplica {Revision}: {Status}; revisão local {ReplicaRevision}",
                             peer.NodeId, snapshot.Revision, reply.Status, reply.Revision);
-                    return;
+                    unavailable = true;
+                    continue;
                 }
 
-                if (_unavailablePeers.TryRemove(peer.NodeId, out _))
+                if (unavailable)
                     logger.LogInformation("Replicação restabelecida com nó {PeerId}", peer.NodeId);
+                unavailable = false;
             }
-            catch (RpcException exception) when (!cancellationToken.IsCancellationRequested)
+            catch (RpcException) when (stoppingToken.IsCancellationRequested)
             {
-                // Qualquer falha de comunicação com a reserva (indisponível, prazo,
-                // conexão interrompida no meio da chamada) marca o nó como fora de
-                // sincronia; o envio periódico tenta de novo a cada 250 ms.
-                if (_unavailablePeers.TryAdd(peer.NodeId, 0))
+                // Uma chamada gRPC em andamento pode ser cancelada ao desligar o servidor.
+                return;
+            }
+            catch (RpcException exception)
+            {
+                if (!unavailable)
                     logger.LogWarning("Não foi possível replicar revisão {Revision} para nó {PeerId} ({Status})",
                         snapshot.Revision, peer.NodeId, exception.StatusCode);
+                unavailable = true;
             }
-        });
-
-        await Task.WhenAll(tasks);
+            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(exception, "Erro inesperado na replicação para nó {PeerId}", peer.NodeId);
+            }
+        }
     }
 }

@@ -66,7 +66,7 @@ public sealed class GameGrpcService(
             }
 
             var playerId = world.AddPlayer(name);
-            await replication.PublishAsync(world.CreateWorldSnapshot(), context.CancellationToken);
+            replication.NotifyWorldChanged();
             logger.LogInformation("Jogador {PlayerName} entrou no jogo", name);
             return new JoinReply
             {
@@ -107,7 +107,7 @@ public sealed class GameGrpcService(
             var moved = world.MovePlayer(request.PlayerId, request.TargetX, request.TargetY);
             if (moved)
             {
-                await replication.PublishAsync(world.CreateWorldSnapshot(), context.CancellationToken);
+                replication.NotifyWorldChanged();
             }
 
             return new ActionReply

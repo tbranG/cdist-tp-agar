@@ -80,10 +80,12 @@ Ao fechar **ambos** os servidores, a partida é perdida porque o estado é
 mantido em memória. Quando os servidores voltam, o cliente aberto é avisado
 (`Partida anterior perdida; você recomeçou.`) e entra como jogador novo.
 
-O líder replica o estado após cada entrada ou movimento e também a cada 250 ms.
-A réplica é mantida em memória. Se nenhum servidor reserva receber uma revisão
-antes de uma falha, aquela revisão pode se perder; com apenas dois nós, não há
-continuidade caso os dois processos sejam encerrados.
+O líder aplica entradas e movimentos localmente e responde ao cliente enquanto
+a replicação roda em segundo plano. Cada reserva recebe o snapshot mais
+recente assim que possível e é consultada de novo após 250 ms sem mudanças.
+Se nenhuma reserva receber uma revisão antes da queda do líder, aquela
+revisão pode se perder, mesmo que a jogada já tenha sido aceita. Com apenas
+dois nós, encerrar os dois processos perde a partida.
 
 O teste automatizado deste cenário pode ser executado com:
 
@@ -102,7 +104,9 @@ novo movimento no líder substituto. O resultado esperado termina em
 O projeto `tests/AgarGame.FailureTests` provoca seis falhas com servidores
 reais: quedas sucessivas do líder com três nós, retorno do líder antigo, queda
 e retorno da reserva, queda de todos os servidores, configuração inconsistente
-entre nós e um líder pausado que gera dois líderes. Depois de compilar a
+entre nós e um líder pausado que gera dois líderes. Durante a pausa, o teste
+também confere que o sucessor aceita seis movimentos concorrentes dentro do
+prazo de dois segundos usado pelo cliente gráfico. Depois de compilar a
 solução, na raiz do repositório:
 
 ```powershell
@@ -193,9 +197,12 @@ resolver colisões. Essa é sincronização **dentro do líder**, não um algori
 exclusão mútua distribuída. A regra atual só permite consumo quando a massa do
 jogador maior é pelo menos 1,25 vez a massa da vítima.
 
-Após cada entrada ou movimento, e periodicamente a cada 250 ms, o líder envia
-um snapshot completo aos pares. Cada mutação incrementa a revisão do mundo; a
-réplica aplica revisões mais novas, com uma exceção para a primeira cópia na
+Cada entrada ou movimento sinaliza o envio de um snapshot completo. Cada
+reserva é atendida por uma tarefa própria, com um envio de cada vez e
+atualizações pendentes agrupadas no snapshot mais recente. O envio periódico
+permite ressincronizar reservas que voltam mesmo sem novas jogadas.
+Cada mutação incrementa a revisão do mundo. A réplica aplica revisões mais
+novas, com uma exceção para a primeira cópia na
 revisão zero recebida do líder conhecido. Ao assumir, um novo líder consulta os
 outros nós e aproveita a revisão mais recente disponível. O cliente guarda seu
 ID, consulta os endereços configurados após uma desconexão e se registra de

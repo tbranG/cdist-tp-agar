@@ -40,18 +40,15 @@ try
     Check(joined.Accepted && !string.IsNullOrEmpty(joined.PlayerId), "Join no líder");
     var second = await client2.JoinAsync(new JoinRequest { PlayerName = "Outro" });
     Check(second.Accepted && second.PlayerId != joined.PlayerId, "segundo jogador");
-    var original = await cluster1.GetWorldAsync(new Empty());
-    await UntilAsync(async () => (await cluster1.GetWorldAsync(new Empty())).Players
-        .Any(player => player.Id == joined.PlayerId), "replicação do jogador");
-
-    var player = (await cluster1.GetWorldAsync(new Empty())).Players
+    var player = (await cluster2.GetWorldAsync(new Empty())).Players
         .Single(player => player.Id == joined.PlayerId);
     var movement = await client2.MoveAsync(new MoveRequest
     {
         PlayerId = joined.PlayerId, TargetX = player.X + 35, TargetY = player.Y
     });
     Check(movement.Accepted, "Move no líder");
-    await UntilAsync(async () => (await cluster1.GetWorldAsync(new Empty())).Revision > original.Revision,
+    var movedWorld = await cluster2.GetWorldAsync(new Empty());
+    await UntilAsync(async () => (await cluster1.GetWorldAsync(new Empty())).Equals(movedWorld),
         "replicação do movimento");
     var replicated = await cluster1.GetWorldAsync(new Empty());
 
