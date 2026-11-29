@@ -120,5 +120,5 @@ dotnet run --project tests/AgarGame.ReplicationChecks
 
 - [Cliente gráfico](src/AgarGame.Client) e [servidor](src/AgarGame.Server)
 - [Contrato gRPC](src/AgarGame.Contracts/Protos/game.proto)
-- [Slides da apresentação](docs/apresentacao-segunda-entrega.pdf)
-- [Análise do travamento após a troca de líder](docs/dificuldades-segunda-entrega.md)
+- [Artigo da segunda entrega](docs/AgarOnline_entrega2.pdf)
+- [Slides da apresentação](docs/Agar%20Online%20%20%281%29.pdf)
